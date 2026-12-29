@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>شهر من</title>
+<style>
+html,body{margin:0;height:100%;background:#0f172a;color:#fff;font-family:sans-serif;user-select:none}
+body{display:flex;flex-direction:column}
+#top{padding:8px;font-size:13px;line-height:1.9;background:#1e293b}
+#top span{display:inline-block;margin-left:10px}
+#msg{color:#fde047;min-height:1.9em}
+#map{flex:1;overflow:auto;direction:ltr;min-height:0}
+canvas{display:block}
+#tools,#ctl{display:flex;gap:6px;padding:6px;overflow-x:auto;background:#1e293b;flex-shrink:0}
+button{border:0;border-radius:10px;background:#334155;color:#fff;padding:7px 10px;font-size:12px;white-space:nowrap}
+button.on{background:#2563eb}
+#tools button b{display:block;font-size:22px}
+</style>
+</head>
+<body>
+<div id="top"><div id="stats"></div><div id="msg"></div></div>
+<div id="map"><canvas id="c"></canvas></div>
+<div id="ctl">
+<button id="pause">⏸ توقف</button><button id="speed">سرعت ×1</button>
+<button id="tm">مالیات −</button><button id="tp">مالیات +</button><button id="new">شهر جدید</button>
+</div>
+<div id="tools"></div>
+<script>
+const N=24,S=40;
+// key: [icon, name, cost, upkeep]
+const T={
+hand:['✋','حرکت',0,0],
+road:['🛣️','جاده',10,0.2],
+house:['🏠','خانه',100,0],
+shop:['🏪','مغازه',200,0],
+factory:['🏭','کارخانه',400,0],
+power:['⚡','نیروگاه',1000,40],
+park:['🌳','پارک',150,4],
+school:['🏫','مدرسه',600,30],
+hospital:['🏥','بیمارستان',800,40],
+police:['🚓','پلیس',500,25],
+bus:['🚏','ایستگاه',250,8],
+del:['🧨','تخریب',5,0]};
+const $=id=>document.getElementById(id);
+const cv=$('c'),g=cv.getContext('2d');
+cv.width=cv.height=N*S;
+let st,tool='road',paused=false,speed=1,cars=[],info={},armed=0;
+
+function fresh(){return{money:6000,tax:9,day:0,map:Array(N*N).fill(''),pop:Array(N*N).fill(0)}}
+function load(){try{const d=JSON.parse(localStorage.city);if(d.map.length===N*N)return d}catch(e){}return fresh()}
+function save(){try{localStorage.city=JSON.stringify(st)}catch(e){}}
+function say(t){$('msg').textContent=t}
+
+function near(i){const x=i%N,y=i/N|0,r=[];if(x>0)r.push(i-1);if(x<N-1)r.push(i+1);if(y>0)r.push(i-N);if(y<N-1)r.push(i+N);return r}
+const hasRoad=i=>near(i).some(j=>st.map[j]==='road');
+const dist=(a,b)=>Math.abs(a%N-b%N)+Math.abs((a/N|0)-(b/N|0));
+
+function analyze(){
+  const list={};for(const k in T)list[k]=[];
+  st.map.forEach((k,i)=>{if(k)list[k].push(i)});
+  const pop=st.pop.reduce((a,b)=>a+b,0);
+  const supply=list.power.filter(hasRoad).length*60;
+  const users=['house','shop','factory','school','hospital','police'].flatMap(k=>list[k]).sort((a,b)=>a-b);
+  const powered=new Set(users.slice(0,supply));
+  const active=k=>list[k].filter(i=>powered.has(i)&&hasRoad(i));
+  const shops=active('shop'),facs=active('factory');
+  const jobs=shops.length*8+facs.length*20+(active('school').length+active('hospital').length+active('police').length)*6;
+  const workers=Math.round(pop*0.6),employed=Math.min(jobs,workers);
+  const stops=list.bus.filter(hasRoad);
+  const riders=list.house.filter(h=>stops.some(b=>dist(h,b)<=4)).reduce((a,h)=>a+st.pop[h],0);
+  const traffic=Math.min(100,Math.round((pop-riders*0.7)/Math.max(1,list.road.length)*8));
+  info={list,pop,supply,demand:users.length,powered,shops,facs,jobs,workers,employed,riders,traffic,
+    schools:active('school'),hosp:active('hospital'),police:active('police')};
+}
+
+function happiness(h){
+  let v=55;const covered=(a,r)=>a.some(j=>dist(h,j)<=r);
+  if(covered(info.list.park,4))v+=12;
+  if(covered(info.schools,7))v+=10;
+  if(covered(info.hosp,8))v+=10;
+  if(covered(info.police,7))v+=8;
+  if(covered(info.shops,6))v+=8;else v-=8;
+  if(covered(info.facs,3))v-=20;
+  if(info.workers)v-=30*(1-info.employed/info.workers);
+  v-=info.traffic*0.25;
+  v-=(st.tax-9)*3;
+  return Math.max(0,Math.min(100,v));
+}
+
+function tick(){
+  st.day++;analyze();
+  let total=0,count=0;
+  for(const h of info.list.house){
+    const ok=hasRoad(h)&&info.powered.has(h);
+    const v=ok?happiness(h):0;
+    if(ok){total+=v;count++}
+    if(ok&&v>=45&&st.pop[h]<10)st.pop[h]++;
+    else if((!ok||v<30)&&st.pop[h]>0)st.pop[h]--;
+  }
+  analyze();
+  info.happy=count?Math.round(total/count):0;
+  const customers=Math.min(info.shops.length*25,info.pop);
+  const income=Math.round(info.pop*st.tax*0.12+info.employed*1.2+customers*0.8+info.riders*0.4);
+  const cost=Math.round(st.map.reduce((a,k)=>a+(k?T[k][3]:0),0));
+  info.net=income-cost;st.money+=info.net;
+  advise();hud();save();
+}
+
+function advise(){
+  const L=info.list;
+  if(!L.road.length)say('اول چند تکه جاده بساز.');
+  else if(!L.house.length)say('کنار جاده خانه بساز.');
+  else if(!info.supply)say('نیروگاه کنار جاده بساز تا برق برسد.');
+  else if(info.demand>info.supply)say('برق کم است! نیروگاه دیگری بساز.');
+  else if(st.map.some((k,i)=>k&&!['road','park'].includes(k)&&!hasRoad(i)))say('بعضی ساختمان‌ها کنار جاده نیستند.');
+  else if(info.workers>info.jobs+5)say('مردم بیکارند؛ مغازه یا کارخانه بساز.');
+  else if(!info.shops.length)say('مردم مغازه می‌خواهند.');
+  else if(info.traffic>50)say('ترافیک سنگین! ایستگاه اتوبوس یا جاده بیشتر.');
+  else if(st.money<0)say('بدهکار شدی! مالیات را بالا ببر یا هزینه را کم کن.');
+  else say('شهر خوب پیش می‌رود. پارک و خدمات شادی را بالا می‌برد.');
+}
+
+function hud(){
+  const items=['💰 '+Math.round(st.money),'📈 '+(info.net||0)+' در روز','👥 '+info.pop,'😊 '+(info.happy||0)+'٪',
+    '💼 '+info.employed+'/'+info.workers,'⚡ '+info.demand+'/'+info.supply,'🚗 '+info.traffic+'٪','🚌 '+info.riders,
+    '🧾 مالیات '+st.tax+'٪','📅 روز '+st.day];
+  $('stats').innerHTML=items.map(t=>'<span>'+t+'</span>').join('');
+}
+
+function draw(){
+  g.textAlign='center';g.textBaseline='middle';
+  for(let i=0;i<N*N;i++){
+    const x=i%N*S,y=(i/N|0)*S,k=st.map[i];
+    g.fillStyle=k==='road'?'#475569':'#3f7d45';g.fillRect(x,y,S,S);
+    g.strokeStyle='#0002';g.strokeRect(x,y,S,S);
+    if(k==='road'){g.fillStyle='#fde047';g.fillRect(x+S/2-2,y+S/2-2,4,4)}
+    else if(k){
+      g.fillStyle='#000';g.font='28px sans-serif';g.fillText(T[k][0],x+S/2,y+S/2+2);
+      if(k==='house'&&st.pop[i]){g.fillStyle='#fff';g.font='11px sans-serif';g.fillText(st.pop[i],x+S-8,y+9)}
+      if(k!=='park'&&(!hasRoad(i)||(info.powered&&!['power','bus'].includes(k)&&!info.powered.has(i)))){g.fillStyle='#ef4444';g.fillRect(x+3,y+3,8,8)}
+    }
+  }
+  g.font='18px sans-serif';g.fillStyle='#000';
+  for(const c of cars){
+    const x=(c.a%N+(c.b%N-c.a%N)*c.t)*S+S/2,y=((c.a/N|0)+((c.b/N|0)-(c.a/N|0))*c.t)*S+S/2;
+    g.fillText(c.icon,x,y);
+  }
+}
+
+function moveCars(){
+  const roads=info.list.road,want=Math.min(30,Math.ceil(info.pop/12));
+  cars=cars.filter(c=>st.map[c.a]==='road'&&st.map[c.b]==='road').slice(0,want);
+  if(cars.length<want&&roads.length){
+    const a=roads[Math.random()*roads.length|0];
+    cars.push({a,b:a,t:1,icon:info.list.bus.length&&cars.length%5===0?'🚌':'🚗'});
+  }
+  for(const c of cars){
+    c.t+=paused?0:0.08*speed*(1-info.traffic/150);
+    if(c.t>=1){
+      const opts=near(c.b).filter(j=>st.map[j]==='road'),fwd=opts.filter(j=>j!==c.a);
+      const pick=fwd.length?fwd:opts;
+      c.a=c.b;c.b=pick.length?pick[Math.random()*pick.length|0]:c.a;c.t=0;
+    }
+  }
+}
+
+function build(i){
+  const k=st.map[i];
+  if(tool==='hand')return;
+  if(tool==='del'){if(!k)return;}
+  else if(k){return}
+  if(st.money<T[tool][2]){say('پول کافی نداری.');return}
+  st.money-=T[tool][2];
+  st.map[i]=tool==='del'?'':tool;st.pop[i]=0;
+  analyze();hud();draw();save();
+}
+
+const cell=e=>{const r=cv.getBoundingClientRect();const x=(e.clientX-r.left)/S|0,y=(e.clientY-r.top)/S|0;return x>=0&&y>=0&&x<N&&y<N?y*N+x:-1};
+let painting=false;
+cv.addEventListener('pointerdown',e=>{if(tool==='road'){painting=true;const i=cell(e);if(i>=0)build(i)}});
+cv.addEventListener('pointermove',e=>{if(painting){const i=cell(e);if(i>=0)build(i)}});
+['pointerup','pointercancel'].forEach(n=>addEventListener(n,()=>painting=false));
+cv.addEventListener('click',e=>{if(tool!=='road'){const i=cell(e);if(i>=0)build(i)}});
+
+function pickTool(k){
+  tool=k;cv.style.touchAction=k==='road'?'none':'auto';
+  for(const b of $('tools').children)b.className=b.dataset.k===k?'on':'';
+  say(k==='hand'?'نقشه را بکش و جابه‌جا کن.':T[k][1]+' — هزینه '+T[k][2]+(k==='road'?' (انگشتت را بکش)':''));
+}
+for(const k in T){
+  const b=document.createElement('button');b.dataset.k=k;
+  b.innerHTML='<b>'+T[k][0]+'</b>'+T[k][1];b.onclick=()=>pickTool(k);$('tools').appendChild(b);
+}
+$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'▶ ادامه':'⏸ توقف'};
+$('speed').onclick=()=>{speed=speed===4?1:speed*2;$('speed').textContent='سرعت ×'+speed};
+$('tm').onclick=()=>{st.tax=Math.max(0,st.tax-1);hud()};
+$('tp').onclick=()=>{st.tax=Math.min(20,st.tax+1);hud()};
+$('new').onclick=()=>{
+  if(Date.now()-armed<3000){st=fresh();cars=[];armed=0;analyze();hud();save()}
+  else{armed=Date.now();say('برای پاک کردن شهر دوباره بزن.')}
+};
+
+st=load();analyze();pickTool('road');hud();
+let acc=0;
+setInterval(()=>{
+  if(!paused){acc+=100*speed;if(acc>=2000){acc=0;tick()}}
+  moveCars();draw();
+},100);
+</script>
+</body>
+</html>

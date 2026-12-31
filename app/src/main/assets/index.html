@@ -24,7 +24,7 @@ button.on{background:#2563eb}
 <div id="map"><canvas id="c"></canvas></div>
 <div id="ctl">
 <button id="pause">⏸ توقف</button><button id="speed">سرعت ×1</button>
-<button id="tm">مالیات −</button><button id="tp">مالیات +</button><button id="new">شهر جدید</button>
+<button id="tm">مالیات −</button><button id="tp">مالیات +</button><button id="snd">🔊 صدا</button><button id="new">شهر جدید</button>
 </div>
 <div id="tools"></div>
 <script>
@@ -42,6 +42,8 @@ school:['🏫','مدرسه',600,30],
 hospital:['🏥','بیمارستان',800,40],
 police:['🚓','پلیس',500,25],
 bus:['🚏','ایستگاه',250,8],
+fire:['🚒','آتش‌نشانی',600,30],
+stadium:['🏟️','استادیوم',3000,80],
 up:['⬆️','ارتقا',0,0],
 del:['🧨','تخریب',5,0]};
 const CAP=[0,10,25,50],UP=['house','shop','factory'];
@@ -50,9 +52,30 @@ const $=id=>document.getElementById(id);
 const cv=$('c');
 let st,tool='road',paused=false,speed=1,cars=[],info={},armed=0;
 
-function fresh(){return{money:6000,tax:9,day:0,quest:0,lvl:Array(N*N).fill(1),map:Array(N*N).fill(''),pop:Array(N*N).fill(0)}}
-function load(){try{const d=JSON.parse(localStorage.city);if(d.map.length===N*N){d.lvl=d.lvl||Array(N*N).fill(1);d.quest=d.quest||0;return d}}catch(e){}return fresh()}
+function fresh(){return{money:6000,tax:9,day:0,quest:0,fire:{},lvl:Array(N*N).fill(1),map:Array(N*N).fill(''),pop:Array(N*N).fill(0)}}
+function load(){try{const d=JSON.parse(localStorage.city);if(d.map.length===N*N){d.lvl=d.lvl||Array(N*N).fill(1);d.quest=d.quest||0;d.fire=d.fire||{};return d}}catch(e){}return fresh()}
 function save(){try{localStorage.city=JSON.stringify(st)}catch(e){}}
+let AC=null,mute=false,beat=0;
+function note(f,d,when=0,type='sine',vol=.08){
+  if(!AC||mute)return;const t=AC.currentTime+when,o=AC.createOscillator(),a=AC.createGain();
+  o.type=type;o.frequency.value=f;a.gain.setValueAtTime(0,t);a.gain.linearRampToValueAtTime(vol,t+.02);a.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(a);a.connect(AC.destination);o.start(t);o.stop(t+d);
+}
+const SFX={build:[[220,.08],[330,.1]],ok:[[523,.15]],up:[[392,.12],[523,.12],[659,.25]],win:[[523,.15],[659,.15],[784,.15],[1047,.4]],boom:[[90,.35],[60,.4]],alarm:[[880,.2],[660,.2],[880,.2],[660,.2]]};
+function sfx(n){SFX[n].forEach(([f,d],k)=>note(f,d,k*.09,n==='boom'?'sawtooth':'triangle',.1))}
+const CHORDS=[[262,330,392],[220,262,330],[175,220,262],[196,247,294]];
+function music(){
+  if(!AC||mute||document.hidden)return;
+  const c=CHORDS[(beat>>3)%4];
+  if(beat%8===0)c.forEach(f=>note(f/2,3.6,0,'sine',.035));
+  note(c[[0,1,2,1,0,2,1,2][beat%8]]*2,.5,0,'triangle',.018);beat++;
+}
+setInterval(music,450);
+addEventListener('pointerdown',()=>{
+  const A=window.AudioContext||window.webkitAudioContext;
+  if(!AC&&A)AC=new A();
+  if(AC&&AC.state==='suspended')AC.resume();
+});
 function say(t){$('msg').textContent=t}
 
 function near(i){const x=i%N,y=i/N|0,r=[];if(x>0)r.push(i-1);if(x<N-1)r.push(i+1);if(y>0)r.push(i-N);if(y<N-1)r.push(i+N);return r}
@@ -64,18 +87,18 @@ function analyze(){
   st.map.forEach((k,i)=>{if(k)list[k].push(i)});
   const pop=st.pop.reduce((a,b)=>a+b,0);
   const supply=list.power.filter(hasRoad).length*60;
-  const users=['house','shop','factory','school','hospital','police'].flatMap(k=>list[k]).sort((a,b)=>a-b);
+  const users=['house','shop','factory','school','hospital','police','fire','stadium'].flatMap(k=>list[k]).sort((a,b)=>a-b);
   let used=0;const powered=new Set(users.filter(i=>(used+=lv(i))<=supply));
   const demand=users.reduce((a,i)=>a+lv(i),0),levels=a=>a.reduce((n,i)=>n+lv(i),0);
   const active=k=>list[k].filter(i=>powered.has(i)&&hasRoad(i));
   const shops=active('shop'),facs=active('factory');
-  const jobs=levels(shops)*8+levels(facs)*20+(active('school').length+active('hospital').length+active('police').length)*6;
+  const jobs=levels(shops)*8+levels(facs)*20+(active('school').length+active('hospital').length+active('police').length+active('fire').length)*6+active('stadium').length*15;
   const workers=Math.round(pop*0.6),employed=Math.min(jobs,workers);
   const stops=list.bus.filter(hasRoad);
   const riders=list.house.filter(h=>stops.some(b=>dist(h,b)<=4)).reduce((a,h)=>a+st.pop[h],0);
   const traffic=Math.min(100,Math.round((pop-riders*0.7)/Math.max(1,list.road.length)*8));
   info={list,pop,supply,demand,shopCap:levels(shops)*25,powered,shops,facs,jobs,workers,employed,riders,traffic,
-    schools:active('school'),hosp:active('hospital'),police:active('police')};
+    schools:active('school'),hosp:active('hospital'),police:active('police'),fires:active('fire'),stadiums:active('stadium')};
 }
 
 function happiness(h){
@@ -84,6 +107,7 @@ function happiness(h){
   if(covered(info.schools,7))v+=10;
   if(covered(info.hosp,8))v+=10;
   if(covered(info.police,7))v+=8;
+  if(covered(info.stadiums,10))v+=12;
   if(covered(info.shops,6))v+=8;else v-=8;
   if(covered(info.facs,3))v-=20;
   if(info.workers)v-=30*(1-info.employed/info.workers);
@@ -92,8 +116,19 @@ function happiness(h){
   return Math.max(0,Math.min(100,v));
 }
 
+function fires(){
+  for(const i in st.fire){
+    if(--st.fire[i]<=0){delete st.fire[i];st.map[i]='';st.pop[i]=0;st.lvl[i]=1;say('🔥 یک ساختمان در آتش سوخت!');sfx('boom')}
+  }
+  const c=st.map.map((k,i)=>UP.includes(k)?i:-1).filter(i=>i>=0&&!st.fire[i]);
+  if(st.day>20&&c.length>5&&Math.random()<0.025){
+    const i=c[Math.random()*c.length|0];
+    if(info.fires.some(f=>dist(f,i)<=8))say('🚒 آتش‌نشانی یک آتش را خاموش کرد.');
+    else{st.fire[i]=8;sfx('alarm')}
+  }
+}
 function tick(){
-  st.day++;analyze();
+  st.day++;analyze();fires();analyze();
   let total=0,count=0;
   for(const h of info.list.house){
     const ok=hasRoad(h)&&info.powered.has(h);
@@ -108,7 +143,7 @@ function tick(){
   const income=Math.round(info.pop*st.tax*0.12+info.employed*1.2+customers*0.8+info.riders*0.4);
   const cost=Math.round(st.map.reduce((a,k)=>a+(k?T[k][3]:0),0));
   info.net=income-cost;st.money+=info.net;
-  advise();quest();hud();save();
+  advise();if(Object.keys(st.fire).length)say('🔥 آتش‌سوزی! روی ساختمان بزن (۱۰۰ سکه) یا آتش‌نشانی بساز.');quest();hud();save();
 }
 
 function advise(){
@@ -141,10 +176,14 @@ const Q=[
 ['۲ ایستگاه اتوبوس بساز',2,()=>count('bus'),600],
 ['یک برج (خانه سطح ۳) بساز',1,()=>upped('house',3),1500],
 ['شادی ۷۵٪ با حداقل ۱۵۰ نفر',75,()=>info.pop>=150?info.happy||0:0,2000],
-['کلان‌شهر: ۵۰۰ نفر',500,()=>info.pop,5000]];
+['کلان‌شهر: ۵۰۰ نفر',500,()=>info.pop,5000],
+['آتش‌نشانی بساز',1,()=>count('fire'),1000],
+['استادیوم بساز',1,()=>count('stadium'),3000],
+['۵ برج (خانه سطح ۳) بساز',5,()=>upped('house',3),6000],
+['پایتخت: ۱۰۰۰ نفر',1000,()=>info.pop,15000]];
 function quest(){
   const q=Q[st.quest];
-  if(q&&q[2]()>=q[1]){st.money+=q[3];st.quest++;say('🎉 مأموریت انجام شد! جایزه: '+q[3])}
+  if(q&&q[2]()>=q[1]){st.money+=q[3];st.quest++;sfx('win');say('🎉 مأموریت انجام شد! جایزه: '+q[3])}
 }
 function hud(){
   const q=Q[st.quest];
@@ -263,6 +302,18 @@ function building(k,x,z,i){
     flat(x+.02,z+.02,x+.98,z+.98,.008,'#a5abb3');
     for(const [a,b] of[[.3,.3],[.72,.55]]){cyl(x+a,z+b,0,.5,.23,.13,'#e3e7eb',14);cyl(x+a,z+b,.5,.85,.13,.165,'#e3e7eb',14);cyl(x+a,z+b,.85,.87,.14,.14,'#495160',14)}
     B(.08,0,.66,.55,.3,.94,'#7f91ab');W(.08,.66,.55,.94,.02,1,3,.26);B(.64,0,.82,.92,.14,.92,'#e0a800');
+  }else if(k==='fire'){
+    flat(x+.02,z+.02,x+.98,z+.98,.008,'#b8bcc2');
+    B(.1,0,.14,.9,.48,.66,'#d64035');W(.1,.14,.9,.66,.26,1,5,.2);B(.07,.48,.11,.93,.53,.69,'#eeeeee');
+    for(const a of[.18,.55])B(a,0,.655,a+.27,.24,.675,'#e8e8e8');
+    B(.66,.48,.2,.84,1.02,.38,'#d64035');B(.64,1.02,.18,.86,1.07,.4,'#eeeeee');
+    B(.22,.04,.72,.6,.18,.9,'#e0261b');B(.5,.18,.73,.6,.24,.89,'#bfe3ff',1);B(.24,.18,.78,.48,.21,.84,'#dddddd');
+  }else if(k==='stadium'){
+    flat(x+.01,z+.01,x+.99,z+.99,.008,'#c3c7cd');flat(x+.24,z+.28,x+.76,z+.72,.02,'#2fa84f');flat(x+.495,z+.28,x+.505,z+.72,.022,'#ffffff');
+    for(let n=0;n<20;n++){const a=n/20*6.2832,b=(n+1)/20*6.2832,P=(t,r,y)=>[x+.5+Math.cos(t)*r*1.05,y,z+.5+Math.sin(t)*r*.92];
+      quad(P(a,.34,.04),P(b,.34,.04),P(b,.46,.3),P(a,.46,.3),n%2?'#3b82f6':'#f59e0b',0,[x+.5,-.5,z+.5]);
+      quad(P(a,.46,0),P(b,.46,0),P(b,.46,.3),P(a,.46,.3),'#e8ebef',0,[x+.5,.15,z+.5])}
+    for(const [a,b] of[[.07,.07],[.93,.07],[.07,.93],[.93,.93]]){cyl(x+a,z+b,0,.75,.015,.012,'#6b7280',5);B(a-.05,.72,b-.05,a+.05,.8,b+.05,'#fff6c2',1)}
   }else if(k==='park'){
     flat(x+.02,z+.02,x+.98,z+.98,.008,'#56ad52');flat(x+.42,z+.02,x+.58,z+.98,.012,'#ddcb98');flat(x+.02,z+.42,x+.98,z+.58,.013,'#ddcb98');
     cyl(x+.5,z+.5,0,.07,.2,.2,'#cfd7e0',14);cyl(x+.5,z+.5,.07,.075,.16,.16,'#46a8e8',14);cyl(x+.5,z+.5,.07,.26,.025,.02,'#cfd7e0');ball(x+.5,.28,z+.5,.04,'#bfeaff');
@@ -334,6 +385,10 @@ function vehicle(c){
 function dynamic(){
   V=[];
   for(const c of cars)vehicle(c);
+  for(const f in st.fire){const x=f%N,z=f/N|0,h=lv(+f)>2?2.2:.5;
+    for(let p=0;p<9;p++){const t=(time*1.3+rnd(p+7))%1;cyl(x+.2+rnd(p)*.6,z+.2+rnd(p+3)*.6,h*.6+t*.3,h*.6+t*.3+.32*(1-t),.09*(1-t)+.02,0,['#ff3b1f','#ff8a00','#ffd21f'][p%3],5);
+      if(p<4)ball(x+.5+t*.3,h+.3+t*1.1,z+.5,.05+t*.12,'#4b4f56',5)}
+  }
   for(let i=0;i<N*N;i++){
     const x=i%N,z=i/N|0,k=st.map[i];
     if(k==='road'&&info.pop&&night<.7&&rnd(i*7)>.5){
@@ -441,20 +496,24 @@ function moveCars(){
 
 function build(i){
   const k=st.map[i];
+  if(st.fire[i]){
+    if(st.money<100){say('برای خاموش کردن ۱۰۰ سکه لازم است.');return}
+    st.money-=100;delete st.fire[i];say('آتش خاموش شد.');sfx('ok');hud();save();return;
+  }
   if(tool==='hand')return;
   if(tool==='up'){
     if(!UP.includes(k)){say('فقط خانه، مغازه و کارخانه ارتقا می‌یابند.');return}
     if(lv(i)>=3){say('این ساختمان در بالاترین سطح است.');return}
     const price=T[k][2]*lv(i)*3;
     if(st.money<price){say('برای ارتقا '+price+' لازم است.');return}
-    st.money-=price;st.lvl[i]=lv(i)+1;analyze();say('ارتقا به سطح '+lv(i)+' (هزینه '+price+')');quest();hud();draw();save();return;
+    st.money-=price;st.lvl[i]=lv(i)+1;sfx('up');analyze();say('ارتقا به سطح '+lv(i)+' (هزینه '+price+')');quest();hud();draw();save();return;
   }
   if(tool==='del'){if(!k)return;}
   else if(k){return}
   if(isWater(i)&&tool!=='del'&&tool!=='road'){say('روی آب فقط می‌شود پل (جاده) ساخت.');return}
   if(st.money<T[tool][2]){say('پول کافی نداری.');return}
   st.money-=T[tool][2];
-  st.map[i]=tool==='del'?'':tool;st.pop[i]=0;st.lvl[i]=1;
+  sfx(tool==='del'?'boom':'build');st.map[i]=tool==='del'?'':tool;delete st.fire[i];st.pop[i]=0;st.lvl[i]=1;
   analyze();quest();hud();draw();save();
 }
 
@@ -510,6 +569,7 @@ for(const k in T){
 }
 $('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'▶ ادامه':'⏸ توقف'};
 $('speed').onclick=()=>{speed=speed===4?1:speed*2;$('speed').textContent='سرعت ×'+speed};
+$('snd').onclick=()=>{mute=!mute;$('snd').textContent=mute?'🔇 بی‌صدا':'🔊 صدا'};
 $('tm').onclick=()=>{st.tax=Math.max(0,st.tax-1);hud()};
 $('tp').onclick=()=>{st.tax=Math.min(20,st.tax+1);hud()};
 $('new').onclick=()=>{

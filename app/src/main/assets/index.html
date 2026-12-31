@@ -9,6 +9,7 @@ html,body{margin:0;height:100%;background:#0f172a;color:#fff;font-family:sans-se
 body{display:flex;flex-direction:column}
 #top{padding:8px;font-size:13px;line-height:1.9;background:#1e293b}
 #top span{display:inline-block;margin-left:10px}
+#quest{color:#86efac}
 #msg{color:#fde047;min-height:1.9em}
 #map{flex:1;overflow:hidden;direction:ltr;min-height:0;position:relative}
 #c{display:block;position:absolute;width:100%;height:100%;touch-action:none}
@@ -19,7 +20,7 @@ button.on{background:#2563eb}
 </style>
 </head>
 <body>
-<div id="top"><div id="stats"></div><div id="msg"></div></div>
+<div id="top"><div id="stats"></div><div id="quest"></div><div id="msg"></div></div>
 <div id="map"><canvas id="c"></canvas></div>
 <div id="ctl">
 <button id="pause">⏸ توقف</button><button id="speed">سرعت ×1</button>
@@ -41,13 +42,16 @@ school:['🏫','مدرسه',600,30],
 hospital:['🏥','بیمارستان',800,40],
 police:['🚓','پلیس',500,25],
 bus:['🚏','ایستگاه',250,8],
+up:['⬆️','ارتقا',0,0],
 del:['🧨','تخریب',5,0]};
+const CAP=[0,10,25,50],UP=['house','shop','factory'];
+const lv=i=>(st.lvl&&st.lvl[i])||1;
 const $=id=>document.getElementById(id);
 const cv=$('c');
 let st,tool='road',paused=false,speed=1,cars=[],info={},armed=0;
 
-function fresh(){return{money:6000,tax:9,day:0,map:Array(N*N).fill(''),pop:Array(N*N).fill(0)}}
-function load(){try{const d=JSON.parse(localStorage.city);if(d.map.length===N*N)return d}catch(e){}return fresh()}
+function fresh(){return{money:6000,tax:9,day:0,quest:0,lvl:Array(N*N).fill(1),map:Array(N*N).fill(''),pop:Array(N*N).fill(0)}}
+function load(){try{const d=JSON.parse(localStorage.city);if(d.map.length===N*N){d.lvl=d.lvl||Array(N*N).fill(1);d.quest=d.quest||0;return d}}catch(e){}return fresh()}
 function save(){try{localStorage.city=JSON.stringify(st)}catch(e){}}
 function say(t){$('msg').textContent=t}
 
@@ -61,15 +65,16 @@ function analyze(){
   const pop=st.pop.reduce((a,b)=>a+b,0);
   const supply=list.power.filter(hasRoad).length*60;
   const users=['house','shop','factory','school','hospital','police'].flatMap(k=>list[k]).sort((a,b)=>a-b);
-  const powered=new Set(users.slice(0,supply));
+  let used=0;const powered=new Set(users.filter(i=>(used+=lv(i))<=supply));
+  const demand=users.reduce((a,i)=>a+lv(i),0),levels=a=>a.reduce((n,i)=>n+lv(i),0);
   const active=k=>list[k].filter(i=>powered.has(i)&&hasRoad(i));
   const shops=active('shop'),facs=active('factory');
-  const jobs=shops.length*8+facs.length*20+(active('school').length+active('hospital').length+active('police').length)*6;
+  const jobs=levels(shops)*8+levels(facs)*20+(active('school').length+active('hospital').length+active('police').length)*6;
   const workers=Math.round(pop*0.6),employed=Math.min(jobs,workers);
   const stops=list.bus.filter(hasRoad);
   const riders=list.house.filter(h=>stops.some(b=>dist(h,b)<=4)).reduce((a,h)=>a+st.pop[h],0);
   const traffic=Math.min(100,Math.round((pop-riders*0.7)/Math.max(1,list.road.length)*8));
-  info={list,pop,supply,demand:users.length,powered,shops,facs,jobs,workers,employed,riders,traffic,
+  info={list,pop,supply,demand,shopCap:levels(shops)*25,powered,shops,facs,jobs,workers,employed,riders,traffic,
     schools:active('school'),hosp:active('hospital'),police:active('police')};
 }
 
@@ -94,16 +99,16 @@ function tick(){
     const ok=hasRoad(h)&&info.powered.has(h);
     const v=ok?happiness(h):0;
     if(ok){total+=v;count++}
-    if(ok&&v>=45&&st.pop[h]<10)st.pop[h]++;
+    if(ok&&v>=45&&st.pop[h]<CAP[lv(h)])st.pop[h]+=Math.min(lv(h),CAP[lv(h)]-st.pop[h]);
     else if((!ok||v<30)&&st.pop[h]>0)st.pop[h]--;
   }
   analyze();
   info.happy=count?Math.round(total/count):0;
-  const customers=Math.min(info.shops.length*25,info.pop);
+  const customers=Math.min(info.shopCap,info.pop);
   const income=Math.round(info.pop*st.tax*0.12+info.employed*1.2+customers*0.8+info.riders*0.4);
   const cost=Math.round(st.map.reduce((a,k)=>a+(k?T[k][3]:0),0));
   info.net=income-cost;st.money+=info.net;
-  advise();hud();save();
+  advise();quest();hud();save();
 }
 
 function advise(){
@@ -120,7 +125,30 @@ function advise(){
   else say('شهر خوب پیش می‌رود. پارک و خدمات شادی را بالا می‌برد.');
 }
 
+const count=k=>info.list[k].length,upped=(k,l)=>info.list[k].filter(i=>lv(i)>=l).length;
+// [title, goal, current value, reward]
+const Q=[
+['۵ تکه جاده بساز',5,()=>count('road'),200],
+['یک نیروگاه بساز',1,()=>count('power'),300],
+['۴ خانه بساز',4,()=>count('house'),300],
+['جمعیت را به ۳۰ برسان',30,()=>info.pop,500],
+['۲ مغازه بساز',2,()=>count('shop'),500],
+['۲ پارک بساز',2,()=>count('park'),400],
+['یک خانه را ارتقا بده',1,()=>upped('house',2),600],
+['جمعیت را به ۱۰۰ برسان',100,()=>info.pop,1000],
+['مدرسه بساز',1,()=>count('school'),800],
+['بیمارستان و پلیس بساز',2,()=>Math.min(1,count('hospital'))+Math.min(1,count('police')),1200],
+['۲ ایستگاه اتوبوس بساز',2,()=>count('bus'),600],
+['یک برج (خانه سطح ۳) بساز',1,()=>upped('house',3),1500],
+['شادی ۷۵٪ با حداقل ۱۵۰ نفر',75,()=>info.pop>=150?info.happy||0:0,2000],
+['کلان‌شهر: ۵۰۰ نفر',500,()=>info.pop,5000]];
+function quest(){
+  const q=Q[st.quest];
+  if(q&&q[2]()>=q[1]){st.money+=q[3];st.quest++;say('🎉 مأموریت انجام شد! جایزه: '+q[3])}
+}
 function hud(){
+  const q=Q[st.quest];
+  $('quest').textContent=q?'🎯 مأموریت '+(st.quest+1)+': '+q[0]+' ('+Math.min(q[1],q[2]())+'/'+q[1]+') — جایزه '+q[3]:'🏆 همه‌ی مأموریت‌ها تمام شد!';
   const items=['💰 '+Math.round(st.money),'📈 '+(info.net||0)+' در روز','👥 '+info.pop,'😊 '+(info.happy||0)+'٪',
     '💼 '+info.employed+'/'+info.workers,'⚡ '+info.demand+'/'+info.supply,'🚗 '+info.traffic+'٪','🚌 '+info.riders,
     '🧾 مالیات '+st.tax+'٪','📅 روز '+st.day];
@@ -193,7 +221,24 @@ function tree(x,z,s,n){
 function building(k,x,z,i){
   const v=rnd(i+3)*4|0,B=(a,y0,b,c,y1,d,col,m)=>box(x+a,y0,z+b,x+c,y1,z+d,col,m),
     W=(a,b,c,d,y,f,n,h)=>wins(x+a,z+b,x+c,z+d,y,f,n,h,i);
-  if(k==='house'){
+  const L=lv(i);
+  if(L>1&&UP.includes(k)){
+    flat(x+.03,z+.03,x+.97,z+.97,.008,'#c3c7cd');
+    if(k==='factory'){
+      const h=.3+L*.14;
+      B(.06,0,.3,.94,h,.92,L>2?'#8fa3b8':'#b7745a');W(.06,.3,.94,.92,.04,L,6,(h-.08)/L);
+      B(.04,h,.28,.96,h+.05,.94,'#5d6b7c');
+      for(let n=0;n<=L;n++){const a=x+.14+n*.22;cyl(a,z+.15,0,1+L*.2,.075,.055,'#9d4f3d');cyl(a,z+.15,.85+L*.2,.93+L*.2,.064,.062,'#f2f2f2')}
+    }else{
+      const home=k==='house',col=(home?['#f4e4c6','#eeb9a6','#cfe0f2','#f5dc86']:['#6fb6d9','#7fd0c0','#9db4e8','#c7a6e0'])[v],
+        trim=['#b8432f','#3f648f','#e8a21b','#3f7d57'][v],h=L===2?.95:1.9+rnd(i+5)*.5,f=Math.round(h/.21),a=L===2?.16:.2;
+      B(a,0,a,1-a,h,1-a,col);W(a,a,1-a,1-a,.05,f,4,(h-.08)/f);
+      B(a-.03,.2,a-.03,1-a+.03,.24,1-a+.03,trim);B(a-.02,h,a-.02,1-a+.02,h+.05,1-a+.02,trim);
+      B(.34,h+.05,.34,.58,h+.16,.56,'#9aa4b0');
+      if(L>2){cyl(x+.66,z+.62,h+.05,h+.55,.012,.006,'#4b5563',5);ball(x+.66,h+.58,z+.62,.035,'#ef2b2b')}
+      tree(x+.09,z+.9,.55,i);tree(x+.91,z+.9,.55,i+1);
+    }
+  }else if(k==='house'){
     const wall=['#f4e4c6','#eeb9a6','#cfe0f2','#f5dc86'][v],roof=['#b8432f','#3f648f','#80503a','#3f7d57'][v];
     flat(x+.04,z+.04,x+.96,z+.96,.006,'#7fc565');
     B(.2,0,.22,.72,.34,.7,wall);W(.2,.22,.72,.7,.03,1,3,.3);
@@ -266,7 +311,7 @@ function buildCity(){
     }else if(k){
       building(k,x,z,i);
       const bad=k!=='park'&&(!hasRoad(i)||(info.powered&&!['power','bus'].includes(k)&&!info.powered.has(i)));
-      if(bad){cyl(x+.5,z+.5,1.35,1.55,0,.12,'#ef2b2b',4);cyl(x+.5,z+.5,1.55,1.75,.12,0,'#ef2b2b',4)}
+      if(bad){const y=lv(i)>2?3:1.35;cyl(x+.5,z+.5,y,y+.2,0,.12,'#ef2b2b',4);cyl(x+.5,z+.5,y+.2,y+.4,.12,0,'#ef2b2b',4)}
     }else if(!wet){
       if(rnd(i+50)>.82){const n=1+(rnd(i+51)*3|0);for(let j=0;j<n;j++)tree(x+.2+rnd(i+j*5)*.6,z+.2+rnd(i+j*9)*.6,.7+rnd(i+j)*.5,i+j)}
       else for(let j=0;j<4;j++){const a=x+rnd(i+j*3)*.9,b=z+rnd(i*3+j)*.9;cyl(a,b,0,.05,.02,0,'#4e9c43',4)}
@@ -353,7 +398,7 @@ function draw(){
   const w=Math.round(cv.clientWidth*DPR),h=Math.round(cv.clientHeight*DPR);
   if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
   time+=.033;night=clamp((.3-Math.cos(clock*6.2832))*1.1-.1,0,1);
-  const key=st.map.join()+(info.powered?info.powered.size:0);
+  const key=st.map.join()+st.lvl.join()+(info.powered?info.powered.size:0);
   if(key!==lastKey){lastKey=key;buildCity();upload(city)}
   dynamic();upload(moving);
   const sun=norm(mix([-.55,.75,.35],[.3,.8,-.4],night)),half=clamp(cam.dist*.75,7,20);
@@ -397,13 +442,20 @@ function moveCars(){
 function build(i){
   const k=st.map[i];
   if(tool==='hand')return;
+  if(tool==='up'){
+    if(!UP.includes(k)){say('فقط خانه، مغازه و کارخانه ارتقا می‌یابند.');return}
+    if(lv(i)>=3){say('این ساختمان در بالاترین سطح است.');return}
+    const price=T[k][2]*lv(i)*3;
+    if(st.money<price){say('برای ارتقا '+price+' لازم است.');return}
+    st.money-=price;st.lvl[i]=lv(i)+1;analyze();say('ارتقا به سطح '+lv(i)+' (هزینه '+price+')');quest();hud();draw();save();return;
+  }
   if(tool==='del'){if(!k)return;}
   else if(k){return}
   if(isWater(i)&&tool!=='del'&&tool!=='road'){say('روی آب فقط می‌شود پل (جاده) ساخت.');return}
   if(st.money<T[tool][2]){say('پول کافی نداری.');return}
   st.money-=T[tool][2];
-  st.map[i]=tool==='del'?'':tool;st.pop[i]=0;
-  analyze();hud();draw();save();
+  st.map[i]=tool==='del'?'':tool;st.pop[i]=0;st.lvl[i]=1;
+  analyze();quest();hud();draw();save();
 }
 
 function cell(e){
@@ -450,7 +502,7 @@ cv.addEventListener('wheel',e=>zoom(e.deltaY<0?.9:1.1));
 function pickTool(k){
   tool=k;
   for(const b of $('tools').children)b.className=b.dataset.k===k?'on':'';
-  say(k==='hand'?'نقشه را بکش و جابه‌جا کن.':T[k][1]+' — هزینه '+T[k][2]+(k==='road'?' (بکش؛ با دو انگشت بچرخان و زوم کن)':''));
+  say(k==='up'?'روی خانه، مغازه یا کارخانه بزن تا ارتقا یابد.':k==='hand'?'نقشه را بکش و جابه‌جا کن.':T[k][1]+' — هزینه '+T[k][2]+(k==='road'?' (بکش؛ با دو انگشت بچرخان و زوم کن)':''));
 }
 for(const k in T){
   const b=document.createElement('button');b.dataset.k=k;
